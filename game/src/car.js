@@ -6,19 +6,20 @@
 // so a left input *decreases* the angle. Reversing flips the steering,
 // like a real car.
 
-import { CURVATURE, LENGTH, TRACK_WIDTH, advanceS, indexAt, nearestOnTrack, pointAt } from './track.js';
+import { CURVATURE, LENGTH, TRACK_WIDTH, indexAt, pointAt, trackPosition } from './track.js';
 
 export const CAR_LENGTH = 26;
 export const CAR_WIDTH = 14;
 export const CAR_RADIUS = 13;
 
 // The field: the player plus three rivals, each with its own colour,
-// skill and line through the corners, so the cars play differently.
+// skill, line through the corners — and body shape, so the cars are told
+// apart by silhouette, not just by paint.
 export const DRIVERS = [
-  { name: 'YOU', color: '#ff7a1a', accent: '#ffffff', isPlayer: true, skill: 0.8, aiOffset: 0 },
-  { name: 'SARI', color: '#14b8a6', accent: '#0f766e', skill: 0.66, aiOffset: -8 },
-  { name: 'BAYU', color: '#e0218a', accent: '#9d174d', skill: 0.72, aiOffset: 8 },
-  { name: 'RIZKY', color: '#2563eb', accent: '#1e40af', skill: 0.62, aiOffset: -4 },
+  { name: 'YOU', color: '#ff7a1a', accent: '#ffffff', isPlayer: true, skill: 0.8, aiOffset: 0, shape: 'standard' },
+  { name: 'SARI', color: '#14b8a6', accent: '#0f766e', skill: 0.66, aiOffset: -8, shape: 'long' },
+  { name: 'BAYU', color: '#e0218a', accent: '#9d174d', skill: 0.72, aiOffset: 8, shape: 'wing' },
+  { name: 'RIZKY', color: '#2563eb', accent: '#1e40af', skill: 0.62, aiOffset: -4, shape: 'short' },
 ];
 
 // Display speed: pixels per second * this factor reads as km/h.
@@ -63,6 +64,7 @@ export function createCar(opts) {
     lapTimes: [],
     lapStart: 0,
     aiOffset: opts.aiOffset ?? 0, // lateral offset from the racing line
+    shape: opts.shape ?? 'standard', // body silhouette (visual only)
     reversing: false, // latched spin recovery: reverse until facing the track
   };
 }
@@ -164,8 +166,6 @@ export function aiInput(car, playerProgress, dt) {
 export function stepCar(car, input, dt, others, random = Math.random) {
   const fx = [];
   const top = topSpeedOf(car.skill);
-  const prevX = car.x;
-  const prevY = car.y;
 
   // Smooth the steering so the wheel does not snap.
   const steerTarget = Math.max(-1, Math.min(1, input.steer));
@@ -220,13 +220,14 @@ export function stepCar(car, input, dt, others, random = Math.random) {
   car.x += (fx0 * car.speed + px * car.slip) * dt;
   car.y += (fy0 * car.speed + py * car.slip) * dt;
 
-  // Progress along the loop: project this step's displacement onto the
-  // track tangent, so s moves only as far as the car actually drove and
-  // never snaps across the loop. The off-track check is the distance to
-  // the nearest sample only.
-  car.trackDistance = advanceS(car.x - prevX, car.y - prevY, car.trackDistance);
-  car.trackIndex = indexAt(car.trackDistance);
-  car.offTrack = nearestOnTrack(car.x, car.y, car.trackIndex).distance > TRACK_WIDTH / 2 + 4;
+  // Progress along the loop: the car's physical position on the
+  // centreline (see trackPosition), so an inside-line car is not
+  // under-counted and an outside-line car is not over-counted. The
+  // off-track check is the distance to the nearest point on the loop.
+  const pos = trackPosition(car.x, car.y, car.trackDistance);
+  car.trackDistance = pos.s;
+  car.trackIndex = pos.index;
+  car.offTrack = pos.distance > TRACK_WIDTH / 2 + 4;
 
   // Skid marks and smoke while drifting.
   if (car.drifting) {
@@ -237,9 +238,11 @@ export function stepCar(car, input, dt, others, random = Math.random) {
   }
 
   // Gentle car-to-car push: circles that overlap separate, and the slower
-  // car loses a little speed to the faster one.
+  // car loses a little speed to the faster one. A finished car is a
+  // ghost: it sits parked at the line, and it must not form a wall that
+  // stops a rival from finishing behind it.
   for (const other of others) {
-    if (other === car) continue;
+    if (other === car || other.finished) continue;
     const dx = car.x - other.x;
     const dy = car.y - other.y;
     const d = Math.hypot(dx, dy);
@@ -266,18 +269,27 @@ export function drawCar(ctx, car) {
   ctx.save();
   ctx.translate(car.x, car.y);
   ctx.rotate(car.angle);
+  // Body dimensions by silhouette (visual only — collision still uses
+  // CAR_RADIUS): long is a slim dart, wing is wide with a big rear wing,
+  // short is stubby with a pointed nose.
+  const shape = car.shape ?? 'standard';
+  const len = CAR_LENGTH + (shape === 'long' ? 6 : shape === 'short' ? -4 : 0);
+  const wid = CAR_WIDTH + (shape === 'long' ? -2 : shape === 'wing' ? 2 : 0);
+  const hl = len / 2;
+  const hw = wid / 2;
   // Shadow.
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  roundRect(ctx, -CAR_LENGTH / 2 + 2, -CAR_WIDTH / 2 + 3, CAR_LENGTH, CAR_WIDTH, 6);
+  roundRect(ctx, -hl + 2, -hw + 3, len, wid, 6);
   ctx.fill();
-  // Wheels: front pair steers with the wheel.
+  // Wheels: front pair steers with the wheel. A left input turns the
+  // chassis counter-clockwise, so the wheels rotate negative too.
   ctx.fillStyle = '#151515';
-  const steerAngle = car.steer * 0.42;
+  const steerAngle = -car.steer * 0.42;
   for (const [wx, wy, front] of [
-    [8, -8, true],
-    [8, 8, true],
-    [-8, -8, false],
-    [-8, 8, false],
+    [hl - 5, -hw - 1, true],
+    [hl - 5, hw + 1, true],
+    [-hl + 5, -hw - 1, false],
+    [-hl + 5, hw + 1, false],
   ]) {
     ctx.save();
     ctx.translate(wx, wy);
@@ -288,14 +300,28 @@ export function drawCar(ctx, car) {
   }
   // Body.
   ctx.fillStyle = car.color;
-  roundRect(ctx, -CAR_LENGTH / 2, -CAR_WIDTH / 2, CAR_LENGTH, CAR_WIDTH, 6);
+  roundRect(ctx, -hl, -hw, len, wid, 6);
   ctx.fill();
-  // Nose + rear wing.
+  // Nose: pointed on the short car, a plain cap on the rest.
   ctx.fillStyle = car.accent;
-  roundRect(ctx, CAR_LENGTH / 2 - 5, -CAR_WIDTH / 2 + 1, 5, CAR_WIDTH - 2, 2);
-  ctx.fill();
+  if (shape === 'short') {
+    ctx.beginPath();
+    ctx.moveTo(hl - 4, -hw + 1);
+    ctx.lineTo(hl + 3, 0);
+    ctx.lineTo(hl - 4, hw - 1);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    roundRect(ctx, hl - 5, -hw + 1, 5, wid - 2, 2);
+    ctx.fill();
+  }
+  // Rear wing: wide on the wing car, a plain bar on the rest.
   ctx.fillStyle = '#111';
-  roundRect(ctx, -CAR_LENGTH / 2 - 1, -CAR_WIDTH / 2 - 1, 3.5, CAR_WIDTH + 2, 1.5);
+  if (shape === 'wing') {
+    roundRect(ctx, -hl - 1, -hw - 3, 3.5, wid + 6, 1.5);
+  } else {
+    roundRect(ctx, -hl - 1, -hw - 1, 3.5, wid + 2, 1.5);
+  }
   ctx.fill();
   // Cockpit + driver helmet.
   ctx.fillStyle = '#1b2430';
@@ -307,7 +333,7 @@ export function drawCar(ctx, car) {
   ctx.fill();
   // Centre stripe.
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillRect(-CAR_LENGTH / 2 + 2, -1, 5, 2);
+  ctx.fillRect(-hl + 2, -1, 5, 2);
   ctx.restore();
 }
 

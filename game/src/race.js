@@ -49,6 +49,9 @@ export function createRace(cars, now) {
     car.speed = 0;
     car.slip = 0;
     car.reversing = false;
+    car._prevS = slot.s;
+    car._unwrapped = slot.s; // signed distance driven, never wraps
+    car._lapBase = 0; // unwrapped progress at the start of the current lap
     car.lap = 0;
     car.progress = 0;
     car.checkpoints = [false, false, false];
@@ -73,38 +76,53 @@ export function createRace(cars, now) {
 export function updateLap(car, now) {
   if (car.finished) return;
   const s = car.trackDistance;
-  // Checkpoints only count on the asphalt: cutting across the grass
-  // cannot bank them, and a lap only counts the same way.
-  if (!car.offTrack) {
-    // Checkpoints, in order, since the last start-line crossing.
-    for (let i = 0; i < CHECKPOINTS.length; i += 1) {
-      if (!car.checkpoints[i] && s >= CHECKPOINTS[i] - 40 && s < CHECKPOINTS[i] + 120) {
-        car.checkpoints[i] = true;
-      }
-    }
-  }
-  // Start-line crossing: the track distance wrapped from near LENGTH to
-  // near 0 while moving forward. `progress` below uses the lap count, so
-  // detect the wrap from the previous distance stored on the car.
+  // Signed, unwrapped progress: the change in station since the last
+  // step, corrected for the start/finish wrap. Reversing across the
+  // line drives it DOWN instead of jumping it almost a lap forward,
+  // so the standings can never put a reversing car first.
   const prev = car._prevS ?? s;
   car._prevS = s;
-  if (prev > LENGTH - 60 && s < 60) {
-    if (!car.offTrack && car.checkpoints.every(Boolean)) {
+  let delta = s - prev;
+  if (delta > LENGTH / 2) delta -= LENGTH;
+  if (delta < -LENGTH / 2) delta += LENGTH;
+  car._unwrapped = (car._unwrapped ?? prev) + delta;
+  car._lapBase = car._lapBase ?? 0;
+  car.progress = car._unwrapped;
+  // Checkpoints, in order, since the last start-line crossing: only the
+  // NEXT one can be banked, and only on the asphalt. Driving the track
+  // backwards banks nothing (the 75% gate is not the next one), and
+  // cutting across the grass cannot bank a lap either.
+  const next = car.checkpoints.findIndex((c) => !c);
+  if (next !== -1 && !car.offTrack) {
+    const cp = CHECKPOINTS[next];
+    if (s >= cp - 40 && s < cp + 120) car.checkpoints[next] = true;
+  }
+  // A full lap forward from the lap base: the car crossed the line
+  // heading forward. With all three checkpoints it banks the lap; with
+  // any missing it crossed by a shortcut, so no lap — but the base
+  // still moves on, or the same crossing would count twice.
+  if (car._unwrapped - car._lapBase >= LENGTH) {
+    // A lap banks on the checkpoints alone. They are the anti-shortcut
+    // rule (each one needs the car on the asphalt), so a car that drove
+    // the whole lap with all three banked keeps it even if it clips the
+    // grass for one step exactly on the line.
+    if (car.checkpoints.every(Boolean)) {
       car.lap += 1;
       const lapTime = now - car.lapStart;
       car.lapTimes.push(lapTime);
       car.lapStart = now;
-      car.checkpoints = [false, false, false];
       if (car.lap >= TOTAL_LAPS) {
         car.finished = true;
         car.finishTime = now; // absolute timestamp; total = finishTime - goAt
       }
-    } else {
-      // Crossed the line without the checkpoints: no lap, keep going.
-      car.checkpoints = [false, false, false];
     }
+    car.checkpoints = [false, false, false];
+    car._lapBase += LENGTH;
+  } else if (car._unwrapped - car._lapBase < 0) {
+    // Reversed back across the line: move the base back too, so the
+    // next forward crossing is a full lap away again.
+    car._lapBase -= LENGTH;
   }
-  car.progress = car.lap * LENGTH + s;
 }
 
 /** Cars sorted by progress, best first. Returns [{ car, position }]. */
@@ -138,10 +156,12 @@ export function buildResults(race, now) {
   return rows;
 }
 
-/** Format seconds as M:SS.mmm. */
+/** Format seconds as M:SS.mmm. Rounds to whole milliseconds first, so
+ * 59.9998 s reads 1:00.000 and never 0:60.000. */
 export function formatTime(seconds) {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '--:--.---';
-  const m = Math.floor(seconds / 60);
-  const s = seconds - m * 60;
+  const ms = Math.round(seconds * 1000);
+  const m = Math.floor(ms / 60000);
+  const s = (ms % 60000) / 1000;
   return `${m}:${s.toFixed(3).padStart(6, '0')}`;
 }

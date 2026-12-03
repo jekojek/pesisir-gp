@@ -20,13 +20,14 @@ function freshRace(seed) {
 }
 
 /** Step the race from t=0 to t=end (seconds), autopiloting everyone. */
-function simulate(race, end, random, onFx) {
+function simulate(race, end, random, onFx, onStep) {
   for (let t = 0; t < end; t += STEP) {
     if (t >= race.goAt) stepRace(race, null, STEP, t, random, onFx);
+    if (onStep) onStep(STEP);
   }
 }
 
-export function stageShot(name, seed, onFx) {
+export function stageShot(name, seed, onFx, onStep) {
   // A tiny seeded source for the fx dice, so smoke is deterministic too.
   let a = (seed >>> 0) || 1;
   const rand = () => {
@@ -46,7 +47,7 @@ export function stageShot(name, seed, onFx) {
 
   if (name === 'play') {
     // Fourteen seconds of racing: the field spread through the S-curves.
-    simulate(race, 17, rand, onFx);
+    simulate(race, 17, rand, onFx, onStep);
     return { screen: SCREEN_RACE, race, time: 17, results: null };
   }
 
@@ -56,6 +57,7 @@ export function stageShot(name, seed, onFx) {
     const target = 0.28 * LENGTH;
     for (let t = 0; t < 120; t += STEP) {
       if (t >= race.goAt) stepRace(race, null, STEP, t, rand, onFx);
+      if (onStep) onStep(STEP);
       if (race.cars[0].trackDistance > target && race.cars[0].lap === 0) {
         return { screen: SCREEN_RACE, race, time: t, results: null };
       }
@@ -69,6 +71,7 @@ export function stageShot(name, seed, onFx) {
     // time on every row.
     for (let t = 0; t < 300; t += STEP) {
       if (t >= race.goAt) stepRace(race, null, STEP, t, rand, onFx);
+      if (onStep) onStep(STEP);
       if (race.cars.every((c) => c.finished)) {
         return { screen: SCREEN_RESULTS, race, time: t, results: buildResults(race, t) };
       }

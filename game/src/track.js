@@ -81,13 +81,19 @@ export const ANGLES = POINTS.map((p, i) => {
 });
 
 // Curvature (1/px) at each sample, from the turn between neighbours.
+// The distance spans the two segments the turn happens over; across the
+// start/finish seam the end index wraps, so the distance is measured
+// forward around the loop instead of going negative (an earlier version
+// read -2613 px there and clamped the divisor to 1).
 export const CURVATURE = POINTS.map((p, i) => {
   const a0 = ANGLES[(i - 1 + POINTS.length) % POINTS.length];
   const a1 = ANGLES[(i + 1) % POINTS.length];
   let d = a1 - a0;
   while (d > Math.PI) d -= 2 * Math.PI;
   while (d < -Math.PI) d += 2 * Math.PI;
-  const ds = CUMULATIVE[(i + 1) % POINTS.length + 1] - CUMULATIVE[i];
+  const j = (i + 2) % POINTS.length;
+  const end = j > i ? CUMULATIVE[j] : CUMULATIVE[j] + LENGTH;
+  const ds = end - CUMULATIVE[i];
   return Math.abs(d) / Math.max(ds, 1);
 });
 
@@ -126,17 +132,76 @@ export function pointAt(s) {
 }
 
 /**
- * Advance a distance `s` along the loop by the car's own displacement
- * (dx, dy): project the move onto the track tangent at `s`. This is how
- * progress is tracked — it moves only as far as the car actually drove,
- * so it can never jump across the loop where two legs run close together
- * (the start straight and the sweeper approach are ~40 px apart, and a
- * nearest-point search snaps between them and loses laps).
+ * Where a car at (x, y) is on the loop, given its last station `s`.
+ * Returns { s, distance, index }.
+ *
+ * The station is the car's PHYSICAL position on the centreline: the
+ * closest point on a nearby segment, searched in a window around the
+ * last station and clamped to at most 40 px of change per step. That
+ * window is what stops the station jumping across the loop where two
+ * legs run close together (the start straight and the sweeper approach
+ * are ~40 px apart).
+ *
+ * The old method projected the car's displacement onto the tangent at
+ * the last station. That drifts: a car hugging the inside line under-
+ * counts by ~980 px a lap, and one on the outside over-counts by a
+ * whole lap, because the tangent it projects onto falls further and
+ * further behind (or ahead of) where the car really is. Projecting
+ * the POSITION onto the centreline has no such drift — an inside-lane
+ * car is nearest the centreline point at the same angle, whose arc
+ * distance is its true progress.
+ *
+ * `distance` is the distance to the NEAREST centreline point anywhere
+ * on the loop (a full scan), because a car between the hairpin's two
+ * legs is on a road even though its station sits on the other leg.
+ * The station itself is never taken from that global scan — only the
+ * local window may move it.
  */
-export function advanceS(dx, dy, s) {
-  const p = pointAt(s);
-  const ds = dx * Math.cos(p.angle) + dy * Math.sin(p.angle);
-  return wrapDistance(s + ds);
+export function trackPosition(x, y, s) {
+  const n = POINTS.length;
+  // Closest point on one segment: { arc, dist2 }.
+  function project(i) {
+    const a = POINTS[i];
+    const b = POINTS[(i + 1) % n];
+    const abx = b[0] - a[0];
+    const aby = b[1] - a[1];
+    const len2 = abx * abx + aby * aby || 1;
+    let t = ((x - a[0]) * abx + (y - a[1]) * aby) / len2;
+    t = Math.max(0, Math.min(1, t));
+    const cx = a[0] + abx * t;
+    const cy = a[1] + aby * t;
+    const dx = x - cx;
+    const dy = y - cy;
+    const segLen = CUMULATIVE[i + 1] - CUMULATIVE[i];
+    return { arc: wrapDistance(CUMULATIVE[i] + segLen * t), dist2: dx * dx + dy * dy };
+  }
+  // Local station: segments around the last one, clamped per step.
+  const centre = indexAt(s);
+  let bestArc = s;
+  let bestD2 = Infinity;
+  let bestI = centre;
+  for (let k = -12; k <= 12; k += 1) {
+    const i = (((centre + k) % n) + n) % n;
+    const r = project(i);
+    if (r.dist2 < bestD2) {
+      bestD2 = r.dist2;
+      bestArc = r.arc;
+      bestI = i;
+    }
+  }
+  let delta = bestArc - s;
+  if (delta > LENGTH / 2) delta -= LENGTH;
+  if (delta < -LENGTH / 2) delta += LENGTH;
+  if (delta > 40) delta = 40;
+  if (delta < -40) delta = -40;
+  const station = wrapDistance(s + delta);
+  // Distance to the nearest point anywhere (for the off-track check).
+  let globalD2 = bestD2;
+  for (let i = 0; i < n; i += 1) {
+    const r = project(i);
+    if (r.dist2 < globalD2) globalD2 = r.dist2;
+  }
+  return { s: station, distance: Math.sqrt(globalD2), index: bestI };
 }
 
 /**

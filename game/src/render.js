@@ -373,12 +373,27 @@ export function createRenderer(canvas) {
     if (smoke.length > 160) smoke.shift();
   }
 
+  // Age the effects by simulation time, not by rendered frames. Drawing
+  // used to do this, so a staged screenshot (drawn twice after a 14 s
+  // simulation) showed every smoke puff from the whole race at once.
+  // Skids fade over ~4 s, smoke over ~0.55 s.
+  function age(dt) {
+    for (const m of skidMarks) m.life -= dt * 0.24;
+    while (skidMarks.length && skidMarks[0].life <= 0) skidMarks.shift();
+    for (const p of smoke) {
+      p.r += dt * 30;
+      p.life -= dt * 1.8;
+    }
+    while (smoke.length && smoke[0].life <= 0) smoke.shift();
+  }
+
   function draw(state) {
     const { screen, race, time, results, best, muted } = state;
     ctx.clearRect(0, 0, 1280, 720);
     drawWorld(ctx, time);
 
-    // Skid marks fade slowly.
+    // Skid marks fade slowly; smoke puffs grow and fade. Neither is
+    // aged here — see age(dt) above.
     for (const m of skidMarks) {
       ctx.save();
       ctx.translate(m.x, m.y);
@@ -386,20 +401,14 @@ export function createRenderer(canvas) {
       ctx.fillStyle = `rgba(15,15,18,${0.5 * m.life})`;
       ctx.fillRect(-7, -2.5, 14, 5);
       ctx.restore();
-      m.life -= 0.004;
     }
-    while (skidMarks.length && skidMarks[0].life <= 0) skidMarks.shift();
 
-    // Smoke puffs grow and fade.
     for (const p of smoke) {
       ctx.fillStyle = `rgba(230,230,230,${0.4 * p.life})`;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
-      p.r += 0.5;
-      p.life -= 0.03;
     }
-    while (smoke.length && smoke[0].life <= 0) smoke.shift();
 
     // Cars, slowest first so the leader paints on top.
     const cars = [...race.cars].sort((a, b) => a.progress - b.progress);
@@ -428,7 +437,7 @@ export function createRenderer(canvas) {
     }
   }
 
-  return { draw, addSkid, addSmoke };
+  return { draw, addSkid, addSmoke, age };
 }
 
 const COUNTDOWN_SECONDS = 3;
